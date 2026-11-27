@@ -1,0 +1,29 @@
+import /init.recovery.project.rc
+
+on init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller "11201000.usb0"
+
+on fs && property:ro.debuggable=0
+    # distinguish USB should connect or not, i.e. CDP vs SDP
+    # set charging free due to it wait for USB activation
+
+on post-fs
+    # Support A/B feature for UFS boot region (KL8 is UFS-only)
+    # Removed eMMC mmcblk0boot0/1 symlinks (stock lines 13-16) —
+    # KL8 uses UFS (112b0000.ufshci), boot regions accessed via sda/sdb
+
+    # Support A/B feature for UFS OTA update
+    # preloader_ufs_a/b point to preloader_raw_a/b created by mtk_plpath_utils
+    symlink /dev/block/by-name/preloader_raw_a /dev/block/by-name/preloader_ufs_a
+    symlink /dev/block/by-name/preloader_raw_b /dev/block/by-name/preloader_ufs_b
+
+    exec u:r:update_engine:s0 root root -- /system/bin/mtk_plpath_utils
+
+    symlink /dev/block/mapper/pl_a /dev/block/by-name/preloader_raw_a
+    symlink /dev/block/mapper/pl_b /dev/block/by-name/preloader_raw_b
+
+    # Removed eMMC-only preloader_emmc_a/b (stock lines 19-20) — not applicable to UFS
+    # Removed eMMC mmcblk0boot0/1 -> preloader_a/b (stock lines 13-16) — not applicable to UFS
+    # Kept mtk_plpath_utils execution (stock line 24) — handles UFS preloader dm devices
+    # Kept preloader_raw_a/b symlinks (stock lines 26-27) — created by mtk_plpath_utils
