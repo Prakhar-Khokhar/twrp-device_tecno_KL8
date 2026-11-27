@@ -41,7 +41,7 @@ while read -r sha256 size fname; do
         exit 1
     fi
     cp "${src}" "${dst}"
-    ((copied++))
+    copied=$((copied + 1))
 done < "${DEVICE_DIR}/manifests/modules.sha256"
 echo "Copied ${copied} kernel modules."
 
@@ -79,7 +79,7 @@ while read -r sha256 size fname; do
         exit 1
     fi
     cp "${src}" "${dst}"
-    ((copied++))
+    copied=$((copied + 1))
 done < "${DEVICE_DIR}/manifests/firmware.sha256"
 echo "Copied ${copied} firmware files."
 

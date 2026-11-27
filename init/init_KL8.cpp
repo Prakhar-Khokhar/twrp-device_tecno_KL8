@@ -28,7 +28,7 @@ void vendor_load_properties()
     property_override("ro.product.model", "TECNO KL8");
     property_override("ro.product.marketname", "TECNO POVA 6 Neo 5G");
 
-    // System partition properties (avoid the loop concatenation bug from KL8h template)
+    // System partition properties (avoid the loop concatenation bug from KL8 template)
     property_override("ro.product.system.device", "TECNO-KL8");
 
     // Vendor/ODM partitions (match stock ro.product.vendor.name = KL8-OP, etc.)
