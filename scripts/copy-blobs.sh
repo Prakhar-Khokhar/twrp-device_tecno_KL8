@@ -2,12 +2,21 @@
 # Copy proprietary blobs from KL8/work/ into the device tree.
 # Verifies against manifests/*.sha256. Does not execute any stock binary.
 #
-# Usage: ./scripts/copy-blobs.sh [KL8_WORK_DIR]
-#   KL8_WORK_DIR defaults to /home/prakhark/Development/KL8/work
+# Usage: KL8_WORK_DIR=/path/to/KL8/work ./scripts/copy-blobs.sh
+#        ./scripts/copy-blobs.sh /path/to/KL8/work
+#   KL8_WORK_DIR must be supplied by the environment or as the first argument.
 
 set -euo pipefail
 
-KL8_WORK_DIR="${1:-/home/prakhark/Development/KL8/work}"
+KL8_WORK_DIR="${KL8_WORK_DIR:-${1:-}}"
+if [[ -z "${KL8_WORK_DIR}" ]]; then
+    echo "ERROR: set KL8_WORK_DIR or pass the KL8 work directory as the first argument" >&2
+    exit 1
+fi
+if [[ ! -d "${KL8_WORK_DIR}" ]]; then
+    echo "ERROR: KL8_WORK_DIR is not a directory: ${KL8_WORK_DIR}" >&2
+    exit 1
+fi
 DEVICE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "=== KL8 blob copy ==="
