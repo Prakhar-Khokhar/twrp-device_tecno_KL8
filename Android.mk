@@ -6,7 +6,7 @@
 
 LOCAL_PATH := $(call my-dir)
 
-ifeq ($(TARGET_DEVICE), KL8h)
+ifeq ($(TARGET_DEVICE), KL8)
 
 include $(call all-subdir-makefiles,$(LOCAL_PATH))
 

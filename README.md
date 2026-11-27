@@ -1,1 +1,1 @@
-## Device config for TWRP Tecno Spark 30C 5G (KL8h)
+## Device config for TWRP TECNO POVA 6 Neo 5G (KL8)
