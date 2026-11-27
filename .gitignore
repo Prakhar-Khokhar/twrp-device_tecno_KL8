@@ -1,0 +1,7 @@
+# Proprietary blobs are populated from KL8/work/ via scripts/copy-blobs.sh
+# and verified against manifests/*.sha256 (never committed to Git).
+recovery/root/lib/modules/*.ko
+recovery/root/vendor/firmware/*
+recovery/root/vendor/app/mcRegistry/*
+*.pyc
+__pycache__/
