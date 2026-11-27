@@ -203,6 +203,6 @@ tms_device_modules.ko
 tkv.ko
 tkv_recovery.ko
 tran_expand_key.ko
+tran_perf_util.ko
 tnek.ko
 thd.ko
-tran_perf_util.ko
