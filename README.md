@@ -15,7 +15,7 @@ This device tree depends on the audited common tree:
 The initial device tree was imported from the KL8h template tree at
 commit `282bf65958d14a0b777d912152f04d59e35d46eb`.
 
-The original template's `vendorsetup.sh` pointed at a DevAyu fork that has NOT been audited; that fork is no longer used.
+The original template's `vendorsetup.sh` pointed at a DevAyu fork; that fork is NOT audited and is no longer used.
 
 ### Credits and licence
 
