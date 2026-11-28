@@ -1005,6 +1005,50 @@ def check_hygiene(paths):
     return ok
 
 
+DOC_COMMAND_RE = re.compile(r"^\s*(fastboot|adb|dd)\b", re.I)
+
+
+def check_docs_no_commands():
+    print("=== Docs Command Hygiene ===")
+    ok = True
+    docs_dir = os.path.join(REPO_ROOT, "docs")
+    fence_marker = None
+    fence_start = 0
+    fence_hits = 0
+    in_fence = False
+    for name in sorted(os.listdir(docs_dir)):
+        if not name.endswith(".md"):
+            continue
+        path = os.path.join(docs_dir, name)
+        in_fence = False
+        fence_marker = None
+        fence_hits = 0
+        for lineno, line in enumerate(read_lines(path), 1):
+            stripped = line.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                if not in_fence:
+                    in_fence = True
+                    fence_marker = stripped[:3]
+                    fence_start = lineno
+                elif stripped[:3] == fence_marker:
+                    if fence_hits:
+                        print(f"FAIL: docs/{name}:{fence_start}: code fence contains a command line")
+                        ok = False
+                    in_fence = False
+                    fence_marker = None
+                    fence_hits = 0
+                continue
+            if DOC_COMMAND_RE.match(line):
+                where = " inside a code fence" if in_fence else ""
+                print(f"FAIL: docs/{name}:{lineno}: command line{where}: {line.strip()}")
+                ok = False
+                if in_fence:
+                    fence_hits += 1
+    if ok:
+        print("OK: no fastboot/adb/dd command lines or command fences in docs/*.md")
+    return ok
+
+
 def check_kernel_report(paths):
     print("=== Kernel Config Report (A13) ===")
     if not os.path.exists(paths.kernel_config):
@@ -1071,6 +1115,7 @@ def main():
     results.append(("Getprop", check_getprop(paths)))
     results.append(("Identity", check_identity(paths)))
     results.append(("Hygiene", check_hygiene(paths)))
+    results.append(("Docs command hygiene", check_docs_no_commands()))
     results.append(("Kernel config report", check_kernel_report(paths)))
 
     print("\n=== Summary ===")
