@@ -57,6 +57,8 @@ FORBIDDEN = [
     ("template_device", re.compile(r"spark[ ]30c", re.I), "template device name"),
     ("template_maintainer", re.compile(r"ayu[ ]kashyap", re.I), "template maintainer"),
     ("other_device", re.compile(r"in[f]inix", re.I), "other device"),
+    ("emmc_boot", re.compile(r"mmcblk0bo[o]t", re.I), "eMMC boot-region reference"),
+    ("emmc_preloader", re.compile(r"preloader_em[m]c", re.I), "eMMC preloader reference"),
 ]
 
 TEXT_EXTENSIONS = {
@@ -114,6 +116,33 @@ def provenance_allowed(key, path, line):
     if key == "template_author":
         return "not audited" in low
     return False
+
+
+EMMC_BOOT0 = "/dev/block/" + "mmcblk0" + "boot0"
+EMMC_BOOT1 = "/dev/block/" + "mmcblk0" + "boot1"
+PRE_EM_A = "/dev/block/by-name/preloader_em" + "mc_a"
+PRE_EM_B = "/dev/block/by-name/preloader_em" + "mc_b"
+RC_PATH = os.path.join(REPO_ROOT, "recovery/root/init.recovery.mt6835.rc")
+ALLOWED_EMMC_RC_LINES = {
+    "symlink /dev/block/sda " + EMMC_BOOT0,
+    "symlink /dev/block/sdb " + EMMC_BOOT1,
+    "symlink " + EMMC_BOOT0 + " /dev/block/by-name/preloader_a",
+    "symlink " + EMMC_BOOT1 + " /dev/block/by-name/preloader_b",
+    "symlink /dev/block/by-name/preloader_a " + PRE_EM_A,
+    "symlink /dev/block/by-name/preloader_b " + PRE_EM_B,
+}
+
+
+def emmc_name_allowed(key, path, line):
+    """Allow eMMC names only on active stock link statements in the rc file."""
+    if key not in ("emmc_boot", "emmc_preloader"):
+        return False
+    if os.path.abspath(path) != RC_PATH:
+        return False
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return True
+    return stripped in ALLOWED_EMMC_RC_LINES
 
 
 def parse_fstab(path):
@@ -860,8 +889,8 @@ def check_identity(paths):
 
     # Resolve active symlink statements transitively. The stock file
     # (analysis/vendor_boot/init.recovery.mt6835.rc:13-22) deliberately creates
-    # mmcblk0boot0/1 from sda/sdb and points the by-name preloader links at
-    # those compatibility names. What matters is the final device, not the
+    # the eMMC boot compatibility names from sda/sdb and points the by-name
+    # preloader links at those names. What matters is the final device, not the
     # absence of intermediate names.
     symlinks = {}
     for line in active:
@@ -1014,7 +1043,8 @@ def check_identity(paths):
 def check_hygiene(paths):
     print("=== Hygiene Checks (case-insensitive, all text files) ===")
     ok = True
-    allowed = 0
+    provenance_allowances = 0
+    stock_rc_allowances = 0
     for root, dirs, files in os.walk(REPO_ROOT):
         if "/.git" in root:
             continue
@@ -1033,14 +1063,18 @@ def check_hygiene(paths):
                     if not pattern.search(line):
                         continue
                     if provenance_allowed(key, path, line):
-                        allowed += 1
+                        provenance_allowances += 1
+                        continue
+                    if emmc_name_allowed(key, path, line):
+                        stock_rc_allowances += 1
                         continue
                     rel = os.path.relpath(path, REPO_ROOT)
                     print(f"FAIL: forbidden {desc} in {rel}:{lineno}: {line.strip()}")
                     ok = False
     if ok:
         print(f"OK: no forbidden terms in tracked text files "
-              f"({allowed} provenance allowances in README.md)")
+              f"({provenance_allowances} provenance allowances in README.md, "
+              f"{stock_rc_allowances} stock link allowances in init.recovery.mt6835.rc)")
     return ok
 
 
