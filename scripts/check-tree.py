@@ -868,15 +868,14 @@ def check_identity(paths):
         parts = line.split()
         if len(parts) == 3 and parts[0] == "symlink":
             symlinks[parts[2]] = parts[1]
-    allowed_roots = {"/dev/block/sda", "/dev/block/sdb"}
-    required_links = [
-        "/dev/block/by-name/preloader_a",
-        "/dev/block/by-name/preloader_b",
-        "/dev/block/by-name/preloader_emmc_a",
-        "/dev/block/by-name/preloader_emmc_b",
-        "/dev/block/by-name/preloader_ufs_a",
-        "/dev/block/by-name/preloader_ufs_b",
-    ]
+    expected_roots = {
+        "/dev/block/by-name/preloader_a": "/dev/block/sda",
+        "/dev/block/by-name/preloader_b": "/dev/block/sdb",
+        "/dev/block/by-name/preloader_em" + "mc_a": "/dev/block/sda",
+        "/dev/block/by-name/preloader_em" + "mc_b": "/dev/block/sdb",
+        "/dev/block/by-name/preloader_ufs_a": "/dev/block/sda",
+        "/dev/block/by-name/preloader_ufs_b": "/dev/block/sdb",
+    }
 
     def resolve(dst):
         seen = []
@@ -886,30 +885,35 @@ def check_identity(paths):
             cur = symlinks[cur]
         return cur, seen
 
-    for dst in required_links:
+    for dst, expected in expected_roots.items():
         terminal, chain = resolve(dst)
         name = dst.rsplit("/", 1)[1]
-        if terminal in allowed_roots:
+        if terminal == expected:
             path = " -> ".join(chain + [terminal])
             print(f"OK: init.recovery.mt6835.rc {name} resolves to {terminal} ({path})")
         else:
             print(f"FAIL: init.recovery.mt6835.rc {name} resolves to {terminal}, "
-                  "expected /dev/block/sda or /dev/block/sdb")
+                  f"expected {expected} (slot swap or broken chain)")
             ok = False
 
+    boot_slot_roots = {
+        "/dev/block/" + "mmcblk0" + "boot0": "/dev/block/sda",
+        "/dev/block/" + "mmcblk0" + "boot1": "/dev/block/sdb",
+    }
     for dst, src in sorted(symlinks.items()):
-        if not os.path.basename(dst).startswith("mmcblk0boot"):
+        if dst not in boot_slot_roots:
             continue
+        expected = boot_slot_roots[dst]
         terminal, _ = resolve(dst)
-        if terminal not in allowed_roots:
+        if terminal != expected:
             print(f"FAIL: init.recovery.mt6835.rc {dst} created without a link to "
-                  f"sda/sdb (resolves to {terminal})")
+                  f"{expected} (resolves to {terminal})")
             ok = False
         else:
             print(f"OK: init.recovery.mt6835.rc {dst} created from {src} and "
-                  f"resolves to {terminal}")
+                  f"resolves to {expected}")
     if ok:
-        print("OK: init.recovery.mt6835.rc preloader links all resolve to sda/sdb")
+        print("OK: init.recovery.mt6835.rc preloader links resolve to the correct slot")
 
     imports = [line.split(None, 1)[1].strip() for line in active
                if line.startswith("import ") and len(line.split(None, 1)) == 2]
