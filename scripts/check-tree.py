@@ -57,8 +57,6 @@ FORBIDDEN = [
     ("template_device", re.compile(r"spark[ ]30c", re.I), "template device name"),
     ("template_maintainer", re.compile(r"ayu[ ]kashyap", re.I), "template maintainer"),
     ("other_device", re.compile(r"in[f]inix", re.I), "other device"),
-    ("emmc_boot", re.compile(r"mmcblk0bo[o]t", re.I), "eMMC boot-region reference"),
-    ("emmc_preloader", re.compile(r"preloader_em[m]c", re.I), "eMMC preloader reference"),
 ]
 
 TEXT_EXTENSIONS = {
@@ -852,10 +850,6 @@ def check_identity(paths):
     required_rc = [
         "wait /dev/block/platform/soc/112b0000.ufshci",
         "symlink /dev/block/platform/soc/112b0000.ufshci /dev/block/bootdevice",
-        "symlink /dev/block/sda /dev/block/by-name/preloader_a",
-        "symlink /dev/block/sdb /dev/block/by-name/preloader_b",
-        "symlink /dev/block/by-name/preloader_a /dev/block/by-name/preloader_ufs_a",
-        "symlink /dev/block/by-name/preloader_b /dev/block/by-name/preloader_ufs_b",
     ]
     for needle in required_rc:
         if any(needle in line for line in active):
@@ -864,17 +858,58 @@ def check_identity(paths):
             print(f"FAIL: init.recovery.mt6835.rc missing active line: {needle}")
             ok = False
 
-    for key, pattern, desc in FORBIDDEN:
-        if key not in ("emmc_boot", "emmc_preloader"):
+    # Resolve active symlink statements transitively. The stock file
+    # (analysis/vendor_boot/init.recovery.mt6835.rc:13-22) deliberately creates
+    # mmcblk0boot0/1 from sda/sdb and points the by-name preloader links at
+    # those compatibility names. What matters is the final device, not the
+    # absence of intermediate names.
+    symlinks = {}
+    for line in active:
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "symlink":
+            symlinks[parts[2]] = parts[1]
+    allowed_roots = {"/dev/block/sda", "/dev/block/sdb"}
+    required_links = [
+        "/dev/block/by-name/preloader_a",
+        "/dev/block/by-name/preloader_b",
+        "/dev/block/by-name/preloader_emmc_a",
+        "/dev/block/by-name/preloader_emmc_b",
+        "/dev/block/by-name/preloader_ufs_a",
+        "/dev/block/by-name/preloader_ufs_b",
+    ]
+
+    def resolve(dst):
+        seen = []
+        cur = dst
+        while cur in symlinks and cur not in seen:
+            seen.append(cur)
+            cur = symlinks[cur]
+        return cur, seen
+
+    for dst in required_links:
+        terminal, chain = resolve(dst)
+        name = dst.rsplit("/", 1)[1]
+        if terminal in allowed_roots:
+            path = " -> ".join(chain + [terminal])
+            print(f"OK: init.recovery.mt6835.rc {name} resolves to {terminal} ({path})")
+        else:
+            print(f"FAIL: init.recovery.mt6835.rc {name} resolves to {terminal}, "
+                  "expected /dev/block/sda or /dev/block/sdb")
+            ok = False
+
+    for dst, src in sorted(symlinks.items()):
+        if not os.path.basename(dst).startswith("mmcblk0boot"):
             continue
-        for lineno, line in enumerate(raw_lines, 1):
-            if pattern.search(line):
-                print(f"FAIL: init.recovery.mt6835.rc:{lineno}: {desc}: {line.strip()}")
-                ok = False
-    if not any(pattern.search(line)
-               for key, pattern, _ in FORBIDDEN if key in ("emmc_boot", "emmc_preloader")
-               for line in raw_lines):
-        print("OK: init.recovery.mt6835.rc has no eMMC boot-region references")
+        terminal, _ = resolve(dst)
+        if terminal not in allowed_roots:
+            print(f"FAIL: init.recovery.mt6835.rc {dst} created without a link to "
+                  f"sda/sdb (resolves to {terminal})")
+            ok = False
+        else:
+            print(f"OK: init.recovery.mt6835.rc {dst} created from {src} and "
+                  f"resolves to {terminal}")
+    if ok:
+        print("OK: init.recovery.mt6835.rc preloader links all resolve to sda/sdb")
 
     imports = [line.split(None, 1)[1].strip() for line in active
                if line.startswith("import ") and len(line.split(None, 1)) == 2]
