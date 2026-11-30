@@ -109,6 +109,7 @@ class Paths:
         self.kernel_config = args.kernel_config or a("device/kernel.config")
         self.stock_load_recovery = args.stock_load_recovery or a("vendor_boot/modules.load.recovery")
         self.stock_fstab = args.stock_fstab or a("vendor_boot/fstab.mt6835")
+        self.stock_recovery_rc = a("vendor_boot/init.recovery.mt6835.rc")
         self.scatter = args.scatter or a("raw/scatter-table.txt")
         self.empty_partitions = a("device/partitions.txt")
         self.empty_cmdline = a("device/cmdline.redacted.txt")
@@ -189,25 +190,34 @@ ALLOWED_EMMC_RC_LINES = {
 # "analysis/vendor_boot/init.recovery.mt6835.rc:13-16". Any other comment
 # that mentions them fails.
 STOCK_CITATION_RE = re.compile(
-    r"analysis/vendor_boot/init\.recovery\.mt6835\.rc:\d+(?:-\d+)?")
+    r"analysis/vendor_boot/init\.recovery\.mt6835\.rc:([0-9]{1,9})"
+    r"(?:-([0-9]{1,9}))?(?![\w-])")
 
 
-def emmc_name_allowed(key, path, line):
+def emmc_name_allowed(key, pattern, path, line, stock_rc_lines):
     """Allow the eMMC names only on the six stock link statements.
 
-    A comment in the rc file is allowed only when it cites the stock file and
-    a line range; every other mention of the names in the tree fails.
+    Recovery rc comments may also cite stock lines containing the exact names
+    they mention.
     """
     if key not in ("emmc_boot", "emmc_preloader"):
         return False
     if os.path.abspath(path) != RC_PATH:
         return False
     stripped = line.strip()
-    if not stripped:
-        return True
-    if stripped.startswith("#"):
-        return bool(STOCK_CITATION_RE.search(stripped))
-    return stripped in ALLOWED_EMMC_RC_LINES
+    if not stripped.startswith("#"):
+        return stripped in ALLOWED_EMMC_RC_LINES
+
+    name_pattern = re.compile(pattern.pattern + r"\w*", pattern.flags)
+    mentioned = {name.lower() for name in name_pattern.findall(stripped)}
+    cited = set()
+    for match in STOCK_CITATION_RE.finditer(stripped):
+        start = int(match[1])
+        end = int(match[2] or match[1])
+        if 1 <= start <= end <= len(stock_rc_lines):
+            for stock_line in stock_rc_lines[start - 1:end]:
+                cited.update(name.lower() for name in name_pattern.findall(stock_line))
+    return mentioned <= cited
 
 
 def parse_fstab(path):
@@ -1183,6 +1193,14 @@ def check_hygiene(paths):
         print("FAIL: git ls-files returned no files, nothing was scanned")
         return False
 
+    stock_rc_lines = []
+    if paths.stock_recovery_rc:
+        try:
+            stock_rc_lines = read_lines(paths.stock_recovery_rc)
+        except OSError:
+            # Without the stock file, no comment can substantiate a citation.
+            pass
+
     # Occurrences of the six stock link statements, so that a stock statement
     # repeated anywhere in the tree can be reported.
     stock_occurrences = {statement: [] for statement in ALLOWED_EMMC_RC_LINES}
@@ -1213,7 +1231,7 @@ def check_hygiene(paths):
                 if provenance_allowed(key, path, line):
                     provenance_allowances += 1
                     continue
-                if emmc_name_allowed(key, path, line):
+                if emmc_name_allowed(key, pattern, path, line, stock_rc_lines):
                     if stripped.startswith("#"):
                         stock_comment_allowances += 1
                     else:
