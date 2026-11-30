@@ -106,6 +106,40 @@ def is_text_file(path):
     return os.path.splitext(name)[1] in TEXT_EXTENSIONS or name in TEXT_NAMES
 
 
+def find_simple_cycles(statements_by_dst):
+    """Return every distinct simple cycle of the symlink graph.
+
+    statements_by_dst maps a destination to the list of (lineno, source)
+    statements that create it. A cycle is returned as a list of nodes rotated
+    so that its smallest node comes first, which makes each cycle appear
+    exactly once. Self-loops are reported as a one-node cycle.
+    """
+    adjacency = {dst: [src for _lineno, src in stmts]
+                 for dst, stmts in statements_by_dst.items()}
+    cycles = []
+    seen = set()
+
+    def walk(node, path, visited):
+        for nxt in adjacency.get(node, ()):
+            if nxt == path[0]:
+                cycle = list(path)
+                if cycle[0] == min(cycle):
+                    key = tuple(cycle)
+                    if key not in seen:
+                        seen.add(key)
+                        cycles.append(cycle)
+            elif nxt not in visited and nxt >= path[0]:
+                visited.add(nxt)
+                path.append(nxt)
+                walk(nxt, path, visited)
+                path.pop()
+                visited.discard(nxt)
+
+    for node in sorted(adjacency):
+        walk(node, [node], {node})
+    return cycles
+
+
 def provenance_allowed(key, path, line):
     """Allow the two provenance terms only in an explicitly marked README note."""
     if os.path.basename(path) != "README.md":
@@ -892,11 +926,27 @@ def check_identity(paths):
     # the eMMC boot compatibility names from sda/sdb and points the by-name
     # preloader links at those names. What matters is the final device, not the
     # absence of intermediate names.
-    symlinks = {}
-    for line in active:
+    #
+    # Every active symlink statement is collected first (with its line number)
+    # so that the resolver can reject a destination that is declared more than
+    # once and a chain that never reaches a terminal device. Android init's
+    # symlink(2) does not replace an existing path, so the first active
+    # statement for a destination is the effective one and any later statement
+    # for the same destination is ambiguous: it either contradicts the first
+    # one or is a no-op. Both are rejected below.
+    symlink_statements = []
+    for lineno, raw in enumerate(raw_lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
         parts = line.split()
         if len(parts) == 3 and parts[0] == "symlink":
-            symlinks[parts[2]] = parts[1]
+            symlink_statements.append((lineno, parts[2], parts[1]))
+
+    statements_by_dst = {}
+    for lineno, dst, src in symlink_statements:
+        statements_by_dst.setdefault(dst, []).append((lineno, src))
+
     expected_roots = {
         "/dev/block/by-name/preloader_a": "/dev/block/sda",
         "/dev/block/by-name/preloader_b": "/dev/block/sdb",
@@ -905,18 +955,71 @@ def check_identity(paths):
         "/dev/block/by-name/preloader_ufs_a": "/dev/block/sda",
         "/dev/block/by-name/preloader_ufs_b": "/dev/block/sdb",
     }
+    boot_slot_roots = {
+        "/dev/block/" + "mmcblk0" + "boot0": "/dev/block/sda",
+        "/dev/block/" + "mmcblk0" + "boot1": "/dev/block/sdb",
+    }
+
+    # The resolution graph is every node reachable from the checked preloader
+    # and boot-region links by following symlink edges.
+    graph_roots = set(expected_roots) | set(boot_slot_roots)
+    reachable = set()
+    pending = list(graph_roots)
+    while pending:
+        node = pending.pop()
+        if node in reachable:
+            continue
+        reachable.add(node)
+        for _lineno, src in statements_by_dst.get(node, []):
+            pending.append(src)
+
+    # (a) A destination that appears in more than one active symlink statement
+    # is rejected regardless of the values involved and regardless of the order
+    # of the statements. init keeps the first statement and fails the later
+    # one with EEXIST, so a second statement can silently change which device
+    # a by-name link ends up pointing at.
+    for dst in sorted(reachable):
+        stmts = statements_by_dst.get(dst, [])
+        if len(stmts) > 1:
+            detail = ", ".join(f"line {lineno} -> {src}" for lineno, src in stmts)
+            print(f"FAIL: init.recovery.mt6835.rc duplicate symlink destination "
+                  f"{dst} ({len(stmts)} active statements: {detail})")
+            ok = False
+
+    # (b) A cycle anywhere in the symlink graph is rejected and named.
+    for cycle in find_simple_cycles(statements_by_dst):
+        print(f"FAIL: init.recovery.mt6835.rc symlink cycle detected: "
+              f"{' -> '.join(cycle + [cycle[0]])}")
+        ok = False
 
     def resolve(dst):
-        seen = []
+        """Follow the symlink chain that starts at dst.
+
+        Returns (terminal, chain, blocked). blocked is None when the chain
+        ends at a device, otherwise it names the reason the chain could not be
+        resolved (a cycle or a destination declared more than once). Such a
+        chain is already reported above, so the caller must not report it a
+        second time as a slot swap.
+        """
+        chain = []
         cur = dst
-        while cur in symlinks and cur not in seen:
-            seen.append(cur)
-            cur = symlinks[cur]
-        return cur, seen
+        while True:
+            if cur in chain:
+                return cur, chain, f"cycle through {cur}"
+            stmts = statements_by_dst.get(cur)
+            if not stmts:
+                return cur, chain, None
+            if len(stmts) > 1:
+                return cur, chain, f"duplicate destination {cur}"
+            chain.append(cur)
+            cur = stmts[0][1]
 
     for dst, expected in expected_roots.items():
-        terminal, chain = resolve(dst)
+        terminal, chain, blocked = resolve(dst)
         name = dst.rsplit("/", 1)[1]
+        if blocked:
+            print(f"NOTE: init.recovery.mt6835.rc {name} not resolved: {blocked}")
+            continue
         if terminal == expected:
             path = " -> ".join(chain + [terminal])
             print(f"OK: init.recovery.mt6835.rc {name} resolves to {terminal} ({path})")
@@ -925,15 +1028,15 @@ def check_identity(paths):
                   f"expected {expected} (slot swap or broken chain)")
             ok = False
 
-    boot_slot_roots = {
-        "/dev/block/" + "mmcblk0" + "boot0": "/dev/block/sda",
-        "/dev/block/" + "mmcblk0" + "boot1": "/dev/block/sdb",
-    }
-    for dst, src in sorted(symlinks.items()):
-        if dst not in boot_slot_roots:
+    for dst, expected in sorted(boot_slot_roots.items()):
+        stmts = statements_by_dst.get(dst)
+        if not stmts:
             continue
-        expected = boot_slot_roots[dst]
-        terminal, _ = resolve(dst)
+        src = stmts[0][1]
+        terminal, _chain, blocked = resolve(dst)
+        if blocked:
+            print(f"NOTE: init.recovery.mt6835.rc {dst} not resolved: {blocked}")
+            continue
         if terminal != expected:
             print(f"FAIL: init.recovery.mt6835.rc {dst} created without a link to "
                   f"{expected} (resolves to {terminal})")
