@@ -958,25 +958,22 @@ def check_identity(paths):
     # preloader links at those names. What matters is the final device, not the
     # absence of intermediate names.
     #
-    # Every active symlink statement is collected first (with its line number)
-    # so that the resolver can reject a destination that is declared more than
-    # once and a chain that never reaches a terminal device. Android init's
-    # symlink(2) does not replace an existing path, so the first active
-    # statement for a destination is the effective one and any later statement
-    # for the same destination is ambiguous: it either contradicts the first
-    # one or is a no-op. Both are rejected below.
-    symlink_statements = []
+    statements_by_dst = {}
+    actions_by_line = {}
+    action = None
     for lineno, raw in enumerate(raw_lines, 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        if len(parts) == 3 and parts[0] == "symlink":
-            symlink_statements.append((lineno, parts[2], parts[1]))
-
-    statements_by_dst = {}
-    for lineno, dst, src in symlink_statements:
-        statements_by_dst.setdefault(dst, []).append((lineno, src))
+        if parts[0] == "on":
+            action = " ".join(parts[1:])
+        elif parts[0] in ("import", "service"):
+            action = None
+        elif len(parts) == 3 and parts[0] == "symlink":
+            _, src, dst = parts
+            statements_by_dst.setdefault(dst, []).append((lineno, src))
+            actions_by_line[lineno] = action
 
     expected_roots = {
         "/dev/block/by-name/preloader_a": "/dev/block/sda",
@@ -991,31 +988,26 @@ def check_identity(paths):
         "/dev/block/" + "mmcblk0" + "boot1": "/dev/block/sdb",
     }
 
-    # The resolution graph is every node reachable from the checked preloader
-    # and boot-region links by following symlink edges.
-    graph_roots = set(expected_roots) | set(boot_slot_roots)
-    reachable = set()
-    pending = list(graph_roots)
-    while pending:
-        node = pending.pop()
-        if node in reachable:
+    # The common tree declares these two aliases in both actions with the
+    # same mapper targets. Only that exact declaration pair is allowed.
+    inherited_targets = {
+        "/dev/block/by-name/preloader_raw_a": "/dev/block/mapper/pl_a",
+        "/dev/block/by-name/preloader_raw_b": "/dev/block/mapper/pl_b",
+    }
+    inherited_actions = {"post-fs", "property:persist.vendor.mtk.pl_lnk=1"}
+    duplicates = set()
+    for dst, stmts in sorted(statements_by_dst.items()):
+        if len(stmts) == 1:
             continue
-        reachable.add(node)
-        for _lineno, src in statements_by_dst.get(node, []):
-            pending.append(src)
-
-    # (a) A destination that appears in more than one active symlink statement
-    # is rejected regardless of the values involved and regardless of the order
-    # of the statements. init keeps the first statement and fails the later
-    # one with EEXIST, so a second statement can silently change which device
-    # a by-name link ends up pointing at.
-    for dst in sorted(reachable):
-        stmts = statements_by_dst.get(dst, [])
-        if len(stmts) > 1:
-            detail = ", ".join(f"line {lineno} -> {src}" for lineno, src in stmts)
-            print(f"FAIL: init.recovery.mt6835.rc duplicate symlink destination "
-                  f"{dst} ({len(stmts)} active statements: {detail})")
-            ok = False
+        if (dst in inherited_targets and len(stmts) == 2
+                and all(src == inherited_targets[dst] for _, src in stmts)
+                and {actions_by_line[lineno] for lineno, _ in stmts} == inherited_actions):
+            continue
+        duplicates.add(dst)
+        detail = ", ".join(f"line {lineno} -> {src}" for lineno, src in stmts)
+        print(f"FAIL: init.recovery.mt6835.rc duplicate symlink destination "
+              f"{dst} ({len(stmts)} active statements: {detail})")
+        ok = False
 
     # (b) A cycle anywhere in the symlink graph is rejected and named.
     for cycle in find_simple_cycles(statements_by_dst):
@@ -1040,7 +1032,7 @@ def check_identity(paths):
             stmts = statements_by_dst.get(cur)
             if not stmts:
                 return cur, chain, None
-            if len(stmts) > 1:
+            if cur in duplicates:
                 return cur, chain, f"duplicate destination {cur}"
             chain.append(cur)
             cur = stmts[0][1]
