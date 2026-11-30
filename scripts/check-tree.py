@@ -61,15 +61,38 @@ FORBIDDEN = [
     ("emmc_preloader", re.compile(r"preloader_em[m]c", re.I), "eMMC preloader reference"),
 ]
 
-TEXT_EXTENSIONS = {
-    ".mk", ".bp", ".cpp", ".h", ".rc", ".txt", ".md", ".sh", ".py",
-    ".xml", ".json", ".prop", ".conf",
-}
-TEXT_NAMES = {
-    "recovery.fstab", "fstab.mt6835", "modules.load",
-    "modules.load.recovery", "modules.dep", "modules.softdep",
-    "modules.alias", "vendorsetup.sh", "README.md", "NOTICE", ".gitignore",
-}
+# A tracked file is treated as text unless its first bytes contain a NUL.
+# Deciding from the content instead of from a file-name list keeps the scan
+# open to every text file type in the tree (manifests/*.sha256 included) and
+# keeps it free of a hard-coded list of names.
+BINARY_SNIFF_BYTES = 8192
+
+
+def is_binary_file(path):
+    """Return True when the file looks like a binary blob."""
+    try:
+        with open(path, "rb") as f:
+            chunk = f.read(BINARY_SNIFF_BYTES)
+    except OSError:
+        return False
+    return b"\x00" in chunk
+
+
+def tracked_files():
+    """Return the tracked files of the repository, relative to REPO_ROOT.
+
+    Only files listed by `git ls-files` are scanned: untracked files in the
+    working tree are not part of the tree under review and are ignored.
+    """
+    proc = subprocess.run(
+        ["git", "-C", REPO_ROOT, "ls-files", "-z"],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "git ls-files failed in {}: {}".format(
+                REPO_ROOT, proc.stderr.decode(errors="replace").strip()))
+    return [rel for rel in proc.stdout.decode(errors="replace").split("\0") if rel]
 
 
 class Paths:
@@ -99,11 +122,6 @@ def sha256_file(path):
 def read_lines(path):
     with open(path, errors="replace") as f:
         return [line.rstrip("\n") for line in f]
-
-
-def is_text_file(path):
-    name = os.path.basename(path)
-    return os.path.splitext(name)[1] in TEXT_EXTENSIONS or name in TEXT_NAMES
 
 
 def find_simple_cycles(statements_by_dst):
@@ -166,16 +184,29 @@ ALLOWED_EMMC_RC_LINES = {
     "symlink /dev/block/by-name/preloader_b " + PRE_EM_B,
 }
 
+# A comment in the rc file may mention the eMMC names only when it cites the
+# stock file and the line range it is talking about, for example
+# "analysis/vendor_boot/init.recovery.mt6835.rc:13-16". Any other comment
+# that mentions them fails.
+STOCK_CITATION_RE = re.compile(
+    r"analysis/vendor_boot/init\.recovery\.mt6835\.rc:\d+(?:-\d+)?")
+
 
 def emmc_name_allowed(key, path, line):
-    """Allow eMMC names only on active stock link statements in the rc file."""
+    """Allow the eMMC names only on the six stock link statements.
+
+    A comment in the rc file is allowed only when it cites the stock file and
+    a line range; every other mention of the names in the tree fails.
+    """
     if key not in ("emmc_boot", "emmc_preloader"):
         return False
     if os.path.abspath(path) != RC_PATH:
         return False
     stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
+    if not stripped:
         return True
+    if stripped.startswith("#"):
+        return bool(STOCK_CITATION_RE.search(stripped))
     return stripped in ALLOWED_EMMC_RC_LINES
 
 
@@ -1144,40 +1175,78 @@ def check_identity(paths):
 
 
 def check_hygiene(paths):
-    print("=== Hygiene Checks (case-insensitive, all text files) ===")
+    print("=== Hygiene Checks (case-insensitive, tracked text files) ===")
     ok = True
     provenance_allowances = 0
     stock_rc_allowances = 0
-    for root, dirs, files in os.walk(REPO_ROOT):
-        if "/.git" in root:
+    stock_comment_allowances = 0
+    binary_skipped = 0
+    scanned_files = 0
+    try:
+        tracked = tracked_files()
+    except Exception as e:
+        print(f"FAIL: cannot list the tracked files: {e}")
+        return False
+    if not tracked:
+        print("FAIL: git ls-files returned no files, nothing was scanned")
+        return False
+
+    # Occurrences of the six stock link statements, so that a stock statement
+    # repeated anywhere in the tree can be reported.
+    stock_occurrences = {statement: [] for statement in ALLOWED_EMMC_RC_LINES}
+
+    for rel in tracked:
+        path = os.path.join(REPO_ROOT, rel)
+        if not os.path.exists(path):
+            print(f"FAIL: tracked file is missing from the working tree: {rel}")
+            ok = False
             continue
-        for name in files:
-            path = os.path.join(root, name)
-            if not is_text_file(path):
-                continue
-            try:
-                lines = read_lines(path)
-            except Exception as e:
-                print(f"FAIL: cannot read {os.path.relpath(path, REPO_ROOT)}: {e}")
-                ok = False
-                continue
-            for lineno, line in enumerate(lines, 1):
-                for key, pattern, desc in FORBIDDEN:
-                    if not pattern.search(line):
-                        continue
-                    if provenance_allowed(key, path, line):
-                        provenance_allowances += 1
-                        continue
-                    if emmc_name_allowed(key, path, line):
+        if is_binary_file(path):
+            binary_skipped += 1
+            continue
+        try:
+            lines = read_lines(path)
+        except Exception as e:
+            print(f"FAIL: cannot read {rel}: {e}")
+            ok = False
+            continue
+        scanned_files += 1
+        for lineno, line in enumerate(lines, 1):
+            stripped = line.strip()
+            if stripped in stock_occurrences:
+                stock_occurrences[stripped].append(f"{rel}:{lineno}")
+            for key, pattern, desc in FORBIDDEN:
+                if not pattern.search(line):
+                    continue
+                if provenance_allowed(key, path, line):
+                    provenance_allowances += 1
+                    continue
+                if emmc_name_allowed(key, path, line):
+                    if stripped.startswith("#"):
+                        stock_comment_allowances += 1
+                    else:
                         stock_rc_allowances += 1
-                        continue
-                    rel = os.path.relpath(path, REPO_ROOT)
-                    print(f"FAIL: forbidden {desc} in {rel}:{lineno}: {line.strip()}")
-                    ok = False
+                    continue
+                print(f"FAIL: forbidden {desc} in {rel}:{lineno}: {stripped}")
+                ok = False
+
+    # A stock link statement may appear exactly once in the tree. A second
+    # copy is a duplicate of a stock statement and is rejected, whether it
+    # sits in another position of the rc file or in another file.
+    for statement in sorted(stock_occurrences):
+        where = stock_occurrences[statement]
+        if len(where) > 1:
+            print(f"FAIL: stock eMMC link statement appears more than once in the "
+                  f"tree: \"{statement}\" ({', '.join(where)})")
+            ok = False
+
     if ok:
         print(f"OK: no forbidden terms in tracked text files "
-              f"({provenance_allowances} provenance allowances in README.md, "
-              f"{stock_rc_allowances} stock link allowances in init.recovery.mt6835.rc)")
+              f"({scanned_files} files scanned, {binary_skipped} binary files skipped, "
+              f"{provenance_allowances} provenance allowances in README.md, "
+              f"{stock_rc_allowances} stock link allowances and "
+              f"{stock_comment_allowances} cited comment allowances in "
+              f"init.recovery.mt6835.rc)")
     return ok
 
 
