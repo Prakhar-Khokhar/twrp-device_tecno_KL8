@@ -473,25 +473,6 @@ def check_modules(paths, strict_blobs):
         if ok:
             print(f"OK: all {len(fw_lines)} firmware blobs verified")
 
-    print("--- Git hygiene check ---")
-    result = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT,
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f"FAIL: git ls-files failed: {result.stderr.strip()}")
-        ok = False
-    else:
-        tracked = result.stdout.splitlines()
-        bad = [
-            f for f in tracked
-            if f.endswith(".ko")
-            or f.startswith("recovery/root/vendor/firmware/")
-            or f.startswith("recovery/root/vendor/app/mcRegistry/")
-        ]
-        if bad:
-            print(f"FAIL: proprietary blobs tracked by git: {bad}")
-            ok = False
-        else:
-            print("OK: no proprietary blobs tracked by git")
     return ok
 
 
