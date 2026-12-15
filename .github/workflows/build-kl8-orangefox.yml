@@ -158,6 +158,35 @@ jobs:
           sed -i 's|^export CCACHE_DIR="~/ccache"$|export CCACHE_DIR="/mnt/workspace/ccache"|' \
             device/transsion/mt6835-common/vendorsetup.sh
 
+          # OrangeFox's synced manifest may already provide external/gflags.
+          # The common tree's vendorsetup currently clones it unconditionally;
+          # make that fallback idempotent for this CI checkout.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("device/transsion/mt6835-common/vendorsetup.sh")
+          content = path.read_text()
+          clone = (
+              "git clone https://android.googlesource.com/platform/external/gflags/ "
+              "-b android-12.1.0_r4 external/gflags"
+          )
+          guarded = """if [[ ! -d external/gflags ]]; then
+              git clone https://android.googlesource.com/platform/external/gflags/ \\
+                -b android-12.1.0_r4 external/gflags
+          elif [[ -z "$(find external/gflags -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+              rmdir external/gflags
+              git clone https://android.googlesource.com/platform/external/gflags/ \\
+                -b android-12.1.0_r4 external/gflags
+          else
+              echo "Reusing external/gflags already provided by the OrangeFox manifest."
+          fi"""
+          if clone not in content:
+              raise SystemExit("Expected upstream gflags clone command was not found; refusing to patch.")
+          path.write_text(content.replace(clone, guarded, 1))
+          PY
+
+          grep -n -A10 -B2 'external/gflags' device/transsion/mt6835-common/vendorsetup.sh
+
           {
             echo "KL8 device-tree commit: $(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
             echo "MT6835 common-tree commit: $(git -C device/transsion/mt6835-common rev-parse HEAD)"
