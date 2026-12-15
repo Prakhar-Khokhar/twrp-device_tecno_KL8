@@ -214,7 +214,30 @@ jobs:
           export FOX_AB_DEVICE=1
           export FOX_VIRTUAL_AB_DEVICE=1
           export OF_DEFAULT_KEYMASTER_VERSION=4.1
+
+          # Some Android/OrangeFox envsetup helpers return non-zero after
+          # sourcing vendorsetup scripts even when the build environment loads.
+          # Validate the required helpers before allowing errexit to stop setup.
+          set +e
           source build/envsetup.sh
+          envsetup_status=$?
+          set -e
+
+          if ! declare -F lunch >/dev/null; then
+            echo "::error::envsetup.sh did not define lunch (exit ${envsetup_status})."
+            exit 1
+          fi
+
+          top_from_env="$(gettop 2>/dev/null || true)"
+          if [[ -z "$top_from_env" || "$(readlink -f "$top_from_env")" != "$(pwd -P)" ]]; then
+            echo "::error::Android gettop does not resolve to the OrangeFox source root: '$top_from_env'."
+            exit 1
+          fi
+
+          if (( envsetup_status != 0 )); then
+            echo "::warning::envsetup.sh returned ${envsetup_status}, but lunch and gettop are available; continuing to lunch validation."
+          fi
+
           lunch twrp_KL8-eng
           mka adbd vendorbootimage 2>&1 | tee /mnt/workspace/build.log
 
