@@ -114,7 +114,9 @@ jobs:
           git clone --depth=1 https://gitlab.com/OrangeFox/sync.git orangefox-sync
           git -C orangefox-sync rev-parse HEAD | tee /mnt/workspace/orangefox-sync-revision.txt
 
-          ./orangefox-sync/orangefox_sync.sh \
+          cd /mnt/workspace/orangefox-sync
+          test -s patches/patch-manifest-fox_12.1.diff
+          ./orangefox_sync.sh \
             --branch 12.1 \
             --path /mnt/workspace/fox_12.1
 
