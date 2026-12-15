@@ -47,7 +47,10 @@ BOARD_MAIN_PARTITION_LIST += \
     tr_region \
     tr_theme
 
-# C5: Shipping API level handled in device.mk (PRODUCT_SHIPPING_API_LEVEL := 34)
+# C5: KL8 shipped with Android 14 (API 34). OrangeFox fox_12.1 builds on
+# platform SDK 32, so do not inherit that branch's SDK as the board's SDK level.
+# Keep the board System SDK version aligned with the device's actual launch API.
+BOARD_SYSTEMSDK_VERSIONS := 34
 
 # KL8 recovery fstab (EROFS-only logicals, system_dlkm + 7 tr_*, userdata fsverity + 112b0000.ufshci)
 TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
