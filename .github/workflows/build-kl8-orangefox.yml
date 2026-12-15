@@ -167,7 +167,9 @@ jobs:
         shell: bash
         working-directory: /mnt/workspace/fox_12.1
         run: |
-          set -euo pipefail
+          # Android's envsetup.sh uses intentionally unset variables during setup.
+          # Keep errexit and pipefail, but do not enable Bash nounset in this step.
+          set -eo pipefail
           export LC_ALL=C
           export USE_CCACHE=1
           export CCACHE_EXEC=/usr/bin/ccache
