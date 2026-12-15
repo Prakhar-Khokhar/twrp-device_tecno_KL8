@@ -1,0 +1,241 @@
+name: Build OrangeFox Recovery (TECNO KL8)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - ci/orangefox-kl8-build
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kl8-orangefox-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build KL8 vendor_boot recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout KL8 device tree
+        uses: actions/checkout@v4
+
+      # Reclaim space before syncing the large Android source tree.
+      - name: Free preinstalled runner disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          sudo docker system prune -af || true
+
+      # Keep the host GCC packages; Android's Clang toolchain is supplied by the source tree.
+      - name: Remove unused runner payload
+        uses: rokibhasansagar/slimhub_actions@c2a6e4317d3de2b623ac7395b05e9d2149e8289b
+        with:
+          retain: compiler_gcc
+
+      - name: Prepare the large-disk workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/workspace
+          sudo chown "$USER:$USER" /mnt/workspace
+          mkdir -p /mnt/workspace/tmp /mnt/workspace/ccache /mnt/workspace/artifacts
+          ln -sfn /mnt/workspace "$HOME/workspace"
+          echo 'cd /mnt/workspace' >> "$HOME/.bashrc"
+
+          {
+            echo "Runner: $(uname -a)"
+            echo "Workspace mount:"
+            findmnt -T /mnt/workspace
+            echo "Disk:"
+            df -h /mnt/workspace
+            echo "Memory:"
+            free -h
+          } | tee /mnt/workspace/runner-environment.txt
+
+          available_bytes="$(df --output=avail -B1 /mnt/workspace | tail -n 1 | tr -d ' ')"
+          available_gib="$((available_bytes / 1024 / 1024 / 1024))"
+          echo "Available workspace space after cleanup: ${available_gib} GiB"
+
+          if (( available_gib < 100 )); then
+            echo "::error::Expected at least 100 GiB free in /mnt/workspace; found ${available_gib} GiB."
+            exit 1
+          fi
+
+      - name: Enable 16 GiB swap
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /mnt/workspace/swapfile
+          sudo chmod 600 /mnt/workspace/swapfile
+          sudo mkswap /mnt/workspace/swapfile
+          sudo swapon /mnt/workspace/swapfile
+          free -h
+          df -h /mnt/workspace
+
+      - name: Install JDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Install Android build dependencies and repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            aria2 bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev \
+            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils lzop \
+            pngcrush python3 python-is-python3 rsync schedtool squashfs-tools tmux \
+            unzip xsltproc zip zlib1g-dev
+
+          sudo curl --fail --location --retry 5 --retry-delay 2 \
+            -o /usr/local/bin/repo \
+            https://storage.googleapis.com/git-repo-downloads/repo
+          sudo chmod a+rx /usr/local/bin/repo
+          repo --version
+          java -version
+          ccache --version
+
+      - name: Sync OrangeFox 12.1 source
+        shell: bash
+        working-directory: /mnt/workspace
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git orangefox-sync
+          git -C orangefox-sync rev-parse HEAD | tee /mnt/workspace/orangefox-sync-revision.txt
+
+          ./orangefox-sync/orangefox_sync.sh \
+            --branch 12.1 \
+            --path /mnt/workspace/fox_12.1
+
+          cd /mnt/workspace/fox_12.1
+          repo manifest -r -o /mnt/workspace/manifest-locked.xml
+          df -h /mnt/workspace
+
+          available_bytes="$(df --output=avail -B1 /mnt/workspace | tail -n 1 | tr -d ' ')"
+          available_gib="$((available_bytes / 1024 / 1024 / 1024))"
+          echo "Available workspace space after source sync: ${available_gib} GiB"
+          if (( available_gib < 20 )); then
+            echo "::error::Less than 20 GiB remains after syncing OrangeFox; refusing to start a likely-to-fail build."
+            exit 1
+          fi
+
+      - name: Add the KL8 device tree and audited common tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_root=/mnt/workspace/fox_12.1
+          device_path="$source_root/device/tecno/KL8"
+
+          mkdir -p "$source_root/device/tecno"
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            "$GITHUB_WORKSPACE/" "$device_path/"
+
+          # The repository script pins the shared MT6835 tree to the audited commit.
+          cd "$source_root"
+          bash device/tecno/KL8/scripts/setup-common.sh
+
+          # Avoid the device tree's legacy vendorsetup clone: setup-common.sh
+          # has already installed the exact audited common-tree revision.
+          printf '%s\n' '# CI: common tree was installed at its audited commit before envsetup.' \
+            > device/tecno/KL8/vendorsetup.sh
+
+          # Fix the upstream quoted-tilde cache path in this runner checkout only.
+          sed -i 's|^export CCACHE_DIR="~/ccache"$|export CCACHE_DIR="/mnt/workspace/ccache"|' \
+            device/transsion/mt6835-common/vendorsetup.sh
+
+          {
+            echo "KL8 device-tree commit: $(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+            echo "MT6835 common-tree commit: $(git -C device/transsion/mt6835-common rev-parse HEAD)"
+          } | tee -a /mnt/workspace/runner-environment.txt
+
+      - name: Build KL8 vendor_boot recovery image
+        shell: bash
+        working-directory: /mnt/workspace/fox_12.1
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CCACHE_DIR=/mnt/workspace/ccache
+          export CCACHE_MAXSIZE=5G
+          export TMPDIR=/mnt/workspace/tmp
+          mkdir -p "$CCACHE_DIR" "$TMPDIR"
+          ccache -M 5G
+
+          export FOX_BUILD_DEVICE=KL8
+          export OF_DISABLE_MIUI_SPECIFIC_FEATURES=1
+          source build/envsetup.sh
+          lunch twrp_KL8-eng
+          mka adbd vendorbootimage 2>&1 | tee /mnt/workspace/build.log
+
+      - name: Collect image candidates and build diagnostics
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_dir=/mnt/workspace/artifacts
+          output_dir=/mnt/workspace/fox_12.1/out/target/product/KL8
+          mkdir -p "$artifact_dir"
+
+          if [[ -d "$output_dir" ]]; then
+            find "$output_dir" -maxdepth 1 -type f \
+              \( -name 'OrangeFox-unofficial-KL8.img' \
+                 -o -name 'vendor_boot.img' \
+                 -o -name 'boot.img' \
+                 -o -name 'recovery.img' \
+                 -o -name '*.zip' \) \
+              -exec cp -v {} "$artifact_dir/" \;
+
+            find "$output_dir" -maxdepth 1 -type f -printf '%f %s bytes\n' \
+              | sort > "$artifact_dir/output-files.txt"
+          else
+            echo "Expected output directory was not created: $output_dir" \
+              > "$artifact_dir/output-files.txt"
+          fi
+
+          for file in \
+            /mnt/workspace/build.log \
+            /mnt/workspace/manifest-locked.xml \
+            /mnt/workspace/runner-environment.txt \
+            /mnt/workspace/orangefox-sync-revision.txt; do
+            if [[ -f "$file" ]]; then
+              cp -v "$file" "$artifact_dir/"
+            fi
+          done
+
+          if ! find "$artifact_dir" -maxdepth 1 -type f \
+            \( -name 'vendor_boot.img' -o -name 'OrangeFox-unofficial-KL8.img' \) \
+            -print -quit | grep -q .; then
+            echo "::warning::No expected KL8 vendor_boot image was collected; inspect build.log."
+          fi
+
+      - name: Upload build outputs and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kl8-orangefox-fox12.1-${{ github.run_number }}
+          path: /mnt/workspace/artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # Keep this after the build/artifact upload so SSH is for debugging, not a
+      # publicly reachable build backdoor. Access is limited to the workflow actor.
+      - name: Open actor-restricted SSH debug session
+        if: always()
+        uses: owenthereal/action-upterm@6c2d60e09009f59cb4c45c88767c78701f14d121
+        with:
+          limit-access-to-actor: true
