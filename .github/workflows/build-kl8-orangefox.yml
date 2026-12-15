@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - ci/orangefox-kl8-build
 
 permissions:
   contents: read
@@ -17,7 +16,7 @@ concurrency:
 jobs:
   build:
     name: Build KL8 vendor_boot recovery
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
@@ -95,7 +94,7 @@ jobs:
           sudo apt-get install -y \
             aria2 bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
             git gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev lib32z1-dev \
-            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils lzop \
+            lz4 libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils lzop \
             pngcrush python3 python-is-python3 rsync schedtool squashfs-tools tmux \
             unzip xsltproc zip zlib1g-dev
 
@@ -178,6 +177,10 @@ jobs:
 
           export FOX_BUILD_DEVICE=KL8
           export OF_DISABLE_MIUI_SPECIFIC_FEATURES=1
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_AB_DEVICE=1
+          export FOX_VIRTUAL_AB_DEVICE=1
+          export OF_DEFAULT_KEYMASTER_VERSION=4.1
           source build/envsetup.sh
           lunch twrp_KL8-eng
           mka adbd vendorbootimage 2>&1 | tee /mnt/workspace/build.log
@@ -232,10 +235,3 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      # Keep this after the build/artifact upload so SSH is for debugging, not a
-      # publicly reachable build backdoor. Access is limited to the workflow actor.
-      - name: Open actor-restricted SSH debug session
-        if: always()
-        uses: owenthereal/action-upterm@6c2d60e09009f59cb4c45c88767c78701f14d121
-        with:
-          limit-access-to-actor: true
