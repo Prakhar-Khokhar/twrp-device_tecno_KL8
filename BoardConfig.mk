@@ -36,16 +36,9 @@ BOARD_SUPER_PARTITION_SIZE := 10598588416
 BOARD_MAIN_SIZE := 10596491264
 # Keep BOARD_SUPER_PARTITION_GROUPS := main (common tree) — build adds _a/_b
 
-# Add system_dlkm and all 7 tr_* partitions to main partition list
-BOARD_MAIN_PARTITION_LIST += \
-    system_dlkm \
-    tr_carrier \
-    tr_company \
-    tr_mi \
-    tr_preload \
-    tr_product \
-    tr_region \
-    tr_theme
+# Keep the branch's supported dynamic-partition group list. The KL8-specific
+# system_dlkm and tr_* logical partitions are handled by recovery.fstab; they
+# are not valid entries in this Android 12.1 build variable.
 
 # C5: PRODUCT_SHIPPING_API_LEVEL := 34 is set in device.mk. Keep the System SDK
 # versions inherited from OrangeFox fox_12.1, whose Android build supports 28-32.
