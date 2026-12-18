@@ -15,5 +15,4 @@ PRODUCT_SHIPPING_API_LEVEL := 32
 PRODUCT_TARGET_VNDK_VERSION := 33
 
 PRODUCT_PROPERTY_OVERRIDES += \
-    ro.vendor.api_level=33 \
-    ro.board.first_api_level=33
+    ro.vendor.api_level=33
