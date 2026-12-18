@@ -7,12 +7,11 @@
 # Inherit from mt6835-common
 $(call inherit-product, device/transsion/mt6835-common/common.mk)
 
-# API levels (C5 / A11): override common.mk values (31) with KL8 stock values
-# ro.product.first_api_level = 34 (Android 14) — analysis/device/product-props.txt:4
-# ro.vendor.api_level = 33 — analysis/device/product-props.txt:1
-# ro.board.first_api_level = 33 — analysis/device/product-props.txt:1
-# VNDK version 33 — analysis/device/vendor-matrix.xml:38, erofs_extract/vendor_build.prop:226,795
-PRODUCT_SHIPPING_API_LEVEL := 34
+# Build the recovery against OrangeFox fox_12.1's Android 12L system SDK (32).
+# This branch's system SDK snapshots stop at 32; the stock device API remains
+# represented by its vendor properties and VNDK version below.
+PRODUCT_SHIPPING_API_LEVEL := 32
+# VNDK version 33 — stock vendor-matrix.xml / vendor_build.prop
 PRODUCT_TARGET_VNDK_VERSION := 33
 
 PRODUCT_PROPERTY_OVERRIDES += \
